@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Журнал сделок</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #0f1115);
+    --card: var(--tg-theme-secondary-bg-color, #171a21);
+    --text: var(--tg-theme-text-color, #e8eaed);
+    --hint: var(--tg-theme-hint-color, #8a919e);
+    --green: #2EBD85;
+    --red: #F6465D;
+    --mono: "SF Mono", "Roboto Mono", Consolas, monospace;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 16px 16px 32px;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .hint { color: var(--hint); font-size: 12px; }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .green { color: var(--green); }
+  .red { color: var(--red); }
+
+  #state { text-align: center; padding: 48px 16px; color: var(--hint); font-size: 15px; line-height: 1.6; }
+
+  .hero { padding: 8px 0 4px; }
+  .hero .label { font-size: 12px; color: var(--hint); text-transform: uppercase; letter-spacing: 0.08em; }
+  .hero .pnl { font-size: 40px; font-weight: 600; font-family: var(--mono); line-height: 1.2; }
+  .hero .sub { font-size: 13px; color: var(--hint); margin-top: 2px; }
+
+  .chart-wrap { position: relative; height: 180px; margin: 12px 0 20px; }
+
+  .chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 20px; }
+  .chip { background: var(--card); border-radius: 10px; padding: 10px 8px; text-align: center; }
+  .chip .v { font-size: 16px; font-weight: 600; font-family: var(--mono); }
+  .chip .k { font-size: 10px; color: var(--hint); margin-top: 3px; text-transform: uppercase; letter-spacing: 0.05em; }
+
+  h2 { font-size: 13px; color: var(--hint); text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600; margin: 20px 0 10px; }
+
+  .sym-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; }
+  .sym-name { width: 52px; font-weight: 600; font-size: 14px; font-family: var(--mono); }
+  .sym-bar-wrap { flex: 1; height: 14px; position: relative; }
+  .sym-bar { position: absolute; top: 2px; height: 10px; border-radius: 5px; }
+  .sym-pnl { width: 84px; text-align: right; font-size: 13px; font-family: var(--mono); }
+
+  .trade { background: var(--card); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;
+           display: flex; justify-content: space-between; align-items: center; }
+  .trade .l1 { font-size: 14px; font-weight: 600; }
+  .trade .l2 { font-size: 12px; color: var(--hint); font-family: var(--mono); margin-top: 2px; }
+  .trade .pnl { font-size: 15px; font-weight: 600; font-family: var(--mono); text-align: right; }
+  .trade .r { font-size: 11px; color: var(--hint); font-family: var(--mono); text-align: right; }
+  .dir { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-right: 4px; }
+  .dir.long { color: var(--green); background: rgba(46,189,133,0.12); }
+  .dir.short { color: var(--red); background: rgba(246,70,93,0.12); }
+</style>
+</head>
+<body>
+
+<div id="state">Загружаю статистику...</div>
+<div id="app" style="display:none">
+
+  <div class="hero">
+    <div class="label">Общий PnL</div>
+    <div class="pnl" id="totalPnl"></div>
+    <div class="sub" id="heroSub"></div>
+  </div>
+
+  <div class="chart-wrap"><canvas id="equityChart"></canvas></div>
+
+  <div class="chips">
+    <div class="chip"><div class="v" id="cWinrate"></div><div class="k">Винрейт</div></div>
+    <div class="chip"><div class="v" id="cAvgR"></div><div class="k">Ср. R</div></div>
+    <div class="chip"><div class="v green" id="cBest"></div><div class="k">Лучшая</div></div>
+    <div class="chip"><div class="v red" id="cWorst"></div><div class="k">Худшая</div></div>
+  </div>
+
+  <div id="symbolsSection">
+    <h2>PnL по монетам</h2>
+    <div id="symbols"></div>
+  </div>
+
+  <div id="openSection" style="display:none">
+    <h2>Открытые позиции</h2>
+    <div id="openList"></div>
+  </div>
+
+  <div id="recentSection">
+    <h2>Последние сделки</h2>
+    <div id="recentList"></div>
+  </div>
+
+</div>
+
+<script>
+const API = "https://worker-production-ed75.up.railway.app";
+const tg = window.Telegram.WebApp;
+tg.ready();
+tg.expand();
+
+const fmt = (x, sign = false) => {
+  const s = (sign && x > 0 ? "+" : "") + x.toLocaleString("ru-RU", { maximumFractionDigits: 2 });
+  return s;
+};
+const el = id => document.getElementById(id);
+
+async function load() {
+  if (!tg.initData) {
+    el("state").textContent = "Открой эту страницу через бота в Telegram — кнопка меню внизу чата.";
+    return;
+  }
+  let data;
+  try {
+    const r = await fetch(API + "/api/stats", { headers: { "X-Init-Data": tg.initData } });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    data = await r.json();
+  } catch (e) {
+    el("state").textContent = "Не удалось загрузить данные (" + e.message + "). Потяни вниз, чтобы обновить, или попробуй позже.";
+    return;
+  }
+  render(data);
+}
+
+function render(d) {
+  const s = d.summary;
+  if (s.n === 0 && d.open.length === 0) {
+    el("state").innerHTML = "Сделок пока нет.<br>Напиши боту свою первую сделку — и здесь появится статистика.";
+    return;
+  }
+  el("state").style.display = "none";
+  el("app").style.display = "block";
+
+  const t = el("totalPnl");
+  t.textContent = fmt(s.total_pnl, true) + " $";
+  t.className = "pnl mono " + (s.total_pnl >= 0 ? "green" : "red");
+  el("heroSub").textContent = s.n + " закрытых сделок";
+
+  el("cWinrate").textContent = s.winrate + "%";
+  el("cAvgR").textContent = fmt(s.avg_r, true);
+  el("cAvgR").className = "v mono " + (s.avg_r >= 0 ? "green" : "red");
+  el("cBest").textContent = fmt(s.best, true);
+  el("cWorst").textContent = fmt(s.worst, true);
+
+  drawEquity(d.equity);
+  drawSymbols(d.by_symbol);
+  drawOpen(d.open);
+  drawRecent(d.recent);
+}
+
+function drawEquity(eq) {
+  if (eq.length < 2) { document.querySelector(".chart-wrap").style.display = "none"; return; }
+  const last = eq[eq.length - 1].cum;
+  const color = last >= 0 ? "#2EBD85" : "#F6465D";
+  const ctx = el("equityChart").getContext("2d");
+  const grad = ctx.createLinearGradient(0, 0, 0, 180);
+  grad.addColorStop(0, color + "33");
+  grad.addColorStop(1, color + "00");
+  new Chart(ctx, {
+    type: "line",
+    data: {
+      labels: eq.map((_, i) => i),
+      datasets: [{
+        data: eq.map(p => p.cum),
+        borderColor: color, borderWidth: 2,
+        backgroundColor: grad, fill: true,
+        pointRadius: 0, tension: 0.25,
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false }, tooltip: { enabled: true, callbacks: {
+        title: items => new Date(eq[items[0].dataIndex].t).toLocaleDateString("ru-RU"),
+        label: item => fmt(item.raw, true) + " $",
+      }}},
+      scales: {
+        x: { display: false },
+        y: { grid: { color: "rgba(138,145,158,0.1)" }, ticks: { color: "#8a919e", font: { size: 10 } } },
+      },
+    }
+  });
+}
+
+function drawSymbols(rows) {
+  if (!rows.length) { el("symbolsSection").style.display = "none"; return; }
+  const max = Math.max(...rows.map(r => Math.abs(r.pnl))) || 1;
+  el("symbols").innerHTML = rows.map(r => {
+    const w = Math.max(4, Math.abs(r.pnl) / max * 100);
+    const c = r.pnl >= 0 ? "var(--green)" : "var(--red)";
+    return `<div class="sym-row">
+      <div class="sym-name">${r.symbol}</div>
+      <div class="sym-bar-wrap"><div class="sym-bar" style="width:${w}%;background:${c}"></div></div>
+      <div class="sym-pnl ${r.pnl >= 0 ? "green" : "red"}">${fmt(r.pnl, true)} $</div>
+    </div>`;
+  }).join("");
+}
+
+function drawOpen(rows) {
+  if (!rows.length) return;
+  el("openSection").style.display = "block";
+  el("openList").innerHTML = rows.map(r => `
+    <div class="trade">
+      <div>
+        <div class="l1"><span class="dir ${r.direction}">${r.direction === "long" ? "LONG" : "SHORT"}</span>${r.symbol}</div>
+        <div class="l2">вход ${fmt(r.entry)} · стоп ${r.stop ? fmt(r.stop) : "—"}</div>
+      </div>
+      <div>
+        <div class="pnl hint mono">${r.notional ? fmt(r.notional) + " $" : ""}</div>
+      </div>
+    </div>`).join("");
+}
+
+function drawRecent(rows) {
+  if (!rows.length) { el("recentSection").style.display = "none"; return; }
+  el("recentList").innerHTML = rows.map(r => `
+    <div class="trade">
+      <div>
+        <div class="l1"><span class="dir ${r.direction}">${r.direction === "long" ? "L" : "S"}</span>${r.symbol}</div>
+        <div class="l2">${fmt(r.entry)} → ${r.exit_price ? fmt(r.exit_price) : "—"} · ${new Date(r.closed_at).toLocaleDateString("ru-RU")}</div>
+      </div>
+      <div>
+        <div class="pnl ${r.pnl >= 0 ? "green" : "red"}">${fmt(r.pnl, true)} $</div>
+        <div class="r">${r.r_multiple != null ? fmt(r.r_multiple, true) + "R" : ""}</div>
+      </div>
+    </div>`).join("");
+}
+
+load();
+</script>
+</body>
+</html>
